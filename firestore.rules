@@ -1,0 +1,325 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Security Architecture Overview:
+// - Admin Auth: Only Firebase Auth users carrying a server-minted custom
+//   claim (`request.auth.token.admin == true`) can mutate restaurant config,
+//   menus, or read/manage customer orders and admin_auth metadata. Plaintext
+//   PINs/salts/hashes are strictly forbidden from the public `data/info` doc.
+// - Per-Order Collection: Diners place orders via `orders/{orderId}` with
+//   create-only access and strict field/range validation so customers cannot
+//   read or enumerate other diners' phone numbers, names, or order history
+//   (unlike the legacy aggregated `data/orders` document, which is locked to
+//   admins only).
+//
+// Document: restaurants/{restaurantId}/data/info
+// Public display metadata ONLY (no adminId, adminPin, pinHash, or pinSalt).
+// Fields:
+//   - name: string (required, 1..120 chars)
+//   - isSetupDone: bool (required)
+//   - tagline: string (optional, 0..200 chars)
+//   - currency: string (optional, 1..10 chars)
+//   - tableCount: int (optional, 1..500)
+//   - updatedAt: int >= 0 | timestamp | ISO 8601 string <= 40 chars (optional)
+//
+// Document: restaurants/{restaurantId}/data/menu
+// Public restaurant menu catalog.
+// Fields:
+//   - items: list (required, 0..300 menu item maps)
+//   - updatedAt: int (required, >= 0 epoch ms)
+//
+// Document: restaurants/{restaurantId}/data/admin_auth
+// Private admin authentication metadata (admin-only read/write).
+// Fields:
+//   - adminId, adminUid, uid, email, displayName, role, pinHash, pinSalt,
+//     algorithm, iterations, pinVersion, isEnabled, createdAt, updatedAt,
+//     lastLoginAt (optional, strictly typed & bounded; plaintext PINs banned)
+//
+// Document: restaurants/{restaurantId}/data/orders
+// Legacy aggregated orders list document (admin-only to prevent customer PII leaks).
+// Fields:
+//   - list: list (required, <= 2000 order entries)
+//   - updatedAt: int (optional, >= 0 epoch ms)
+//
+// Collection: restaurants/{restaurantId}/orders/{orderId}
+// Per-order collection for customer dine-in cash order creation.
+// Fields:
+//   - id: string (required, 1..64 chars, immutable)
+//   - tableNo: string (required, 1..20 chars)
+//   - customerPhone: string (required, 10..20 chars - PII, admin-read only)
+//   - customerName: string (optional, 0..80 chars - PII, admin-read only)
+//   - items: list (required, 1..50 items)
+//   - totalAmount: number (required, > 0 and < 500000)
+//   - paymentMode: string (required, must be 'CASH', immutable)
+//   - status: string (required, 'pending' on create; valid workflow on update)
+//   - placedAt: int > 0 | timestamp <= request.time (required, immutable)
+//   - placedAtTime: string (optional, 1..30 chars)
+//   - timerSeconds: int (optional, 0..3600)
+//   - updatedAt: int >= 0 | timestamp | ISO 8601 string <= 40 chars (update only)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Authority comes strictly from server-signed Firebase Auth custom claims,
+    // never from client-supplied document fields.
+    function isAdmin() {
+      return isAuthenticated() &&
+             'admin' in request.auth.token &&
+             request.auth.token.admin == true;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+             (request.resource.data[field] is string &&
+              request.resource.data[field].size() >= minLen &&
+              request.resource.data[field].size() <= maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() <= 120 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+             dateStr.size() <= 40 &&
+             dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?$");
+    }
+
+    function isValidTimestampOrMillis(val) {
+      return (val is int && val >= 0) ||
+             val is timestamp ||
+             isValidDateString(val);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidRestaurantInfo(data) {
+      return hasOnlyAllowedFields([
+               'name',
+               'tagline',
+               'currency',
+               'tableCount',
+               'isSetupDone',
+               'updatedAt'
+             ]) &&
+             // Explicitly forbid credential fields on the publicly readable info doc
+             !data.keys().hasAny(['adminPin', 'pinHash', 'pinSalt', 'adminId']) &&
+             hasRequiredFields(['name', 'isSetupDone']) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.isSetupDone is bool &&
+             isValidOptionalString('tagline', 0, 200) &&
+             isValidOptionalString('currency', 1, 10) &&
+             (!('tableCount' in data) ||
+              (data.tableCount is int && data.tableCount >= 1 && data.tableCount <= 500)) &&
+             (!('updatedAt' in data) || isValidTimestampOrMillis(data.updatedAt));
+    }
+
+    function isValidMenu(data) {
+      return hasOnlyAllowedFields(['items', 'updatedAt']) &&
+             hasRequiredFields(['items', 'updatedAt']) &&
+             data.items is list && data.items.size() <= 300 &&
+             data.updatedAt is int && data.updatedAt >= 0;
+    }
+
+    function isValidAdminAuth(data) {
+      return data.keys().size() >= 1 &&
+             data.keys().size() <= 15 &&
+             hasOnlyAllowedFields([
+               'adminId',
+               'adminUid',
+               'uid',
+               'email',
+               'displayName',
+               'role',
+               'pinHash',
+               'pinSalt',
+               'algorithm',
+               'iterations',
+               'pinVersion',
+               'isEnabled',
+               'createdAt',
+               'updatedAt',
+               'lastLoginAt'
+             ]) &&
+             // Never allow plaintext secrets even inside admin-only metadata
+             !data.keys().hasAny(['adminPin', 'pin', 'password', 'plaintextPin']) &&
+             isValidOptionalString('adminId', 1, 80) &&
+             isValidOptionalString('adminUid', 1, 128) &&
+             isValidOptionalString('uid', 1, 128) &&
+             (!('email' in data) || isValidEmail(data.email)) &&
+             isValidOptionalString('displayName', 1, 80) &&
+             (!('role' in data) || data.role == 'admin') &&
+             isValidOptionalString('pinHash', 16, 256) &&
+             isValidOptionalString('pinSalt', 8, 128) &&
+             isValidOptionalString('algorithm', 1, 40) &&
+             (!('iterations' in data) ||
+              (data.iterations is int && data.iterations >= 1000 && data.iterations <= 1000000)) &&
+             (!('pinVersion' in data) ||
+              (data.pinVersion is int && data.pinVersion >= 1 && data.pinVersion <= 1000)) &&
+             (!('isEnabled' in data) || data.isEnabled is bool) &&
+             (!('createdAt' in data) || isValidTimestampOrMillis(data.createdAt)) &&
+             (!('updatedAt' in data) || isValidTimestampOrMillis(data.updatedAt)) &&
+             (!('lastLoginAt' in data) || isValidTimestampOrMillis(data.lastLoginAt));
+    }
+
+    function isValidLegacyOrders(data) {
+      return hasOnlyAllowedFields(['list', 'updatedAt']) &&
+             hasRequiredFields(['list']) &&
+             data.list is list && data.list.size() <= 2000 &&
+             (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt >= 0));
+    }
+
+    function isValidOrderCore(data) {
+      return hasRequiredFields([
+               'id',
+               'tableNo',
+               'customerPhone',
+               'items',
+               'totalAmount',
+               'paymentMode',
+               'status',
+               'placedAt'
+             ]) &&
+             data.id is string && data.id.size() >= 1 && data.id.size() <= 64 &&
+             data.tableNo is string && data.tableNo.size() >= 1 && data.tableNo.size() <= 20 &&
+             data.customerPhone is string && data.customerPhone.size() >= 10 && data.customerPhone.size() <= 20 &&
+             isValidOptionalString('customerName', 0, 80) &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+             data.totalAmount is number && data.totalAmount > 0 && data.totalAmount < 500000 &&
+             data.paymentMode == 'CASH' &&
+             ((data.placedAt is int && data.placedAt > 0) ||
+              (data.placedAt is timestamp && data.placedAt <= request.time)) &&
+             isValidOptionalString('placedAtTime', 1, 30) &&
+             (!('timerSeconds' in data) ||
+              (data.timerSeconds is int && data.timerSeconds >= 0 && data.timerSeconds <= 3600));
+    }
+
+    function isValidOrderCreate(data) {
+      return hasOnlyAllowedFields([
+               'id',
+               'tableNo',
+               'customerPhone',
+               'customerName',
+               'items',
+               'totalAmount',
+               'paymentMode',
+               'status',
+               'placedAt',
+               'placedAtTime',
+               'timerSeconds'
+             ]) &&
+             isValidOrderCore(data) &&
+             data.status == 'pending';
+    }
+
+    function isValidOrderStatusTransition() {
+      let prev = resource.data.status;
+      let next = request.resource.data.status;
+      return next == prev ||
+             (prev == 'pending' && next in ['preparing', 'cancelled']) ||
+             (prev == 'preparing' && next in ['ready', 'cancelled']) ||
+             (prev == 'ready' && next in ['completed', 'cancelled']);
+    }
+
+    function isValidOrderUpdate(data) {
+      return hasOnlyAllowedFields([
+               'id',
+               'tableNo',
+               'customerPhone',
+               'customerName',
+               'items',
+               'totalAmount',
+               'paymentMode',
+               'status',
+               'placedAt',
+               'placedAtTime',
+               'timerSeconds',
+               'updatedAt'
+             ]) &&
+             isValidOrderCore(data) &&
+             data.status in ['pending', 'preparing', 'ready', 'completed', 'cancelled'] &&
+             isValidOrderStatusTransition() &&
+             areImmutableFieldsUnchanged(['id', 'placedAt', 'paymentMode']) &&
+             (!('updatedAt' in data) || isValidTimestampOrMillis(data.updatedAt));
+    }
+
+    // ===============================================================
+    // Collection & Document Rules
+    // ===============================================================
+
+    // Public restaurant display profile (no credentials or secrets permitted)
+    match /restaurants/{restaurantId}/data/info {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidRestaurantInfo(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Public menu catalog (single document get only; admin-managed writes)
+    match /restaurants/{restaurantId}/data/menu {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidMenu(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Private admin auth metadata (never readable by unauthenticated customers)
+    match /restaurants/{restaurantId}/data/admin_auth {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidAdminAuth(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Legacy aggregated orders document (locked to admins so customers cannot dump PII)
+    match /restaurants/{restaurantId}/data/orders {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidLegacyOrders(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Per-order collection: customers can submit new pending cash orders without
+    // reading other customers' orders; admins have full order lifecycle control.
+    // Note: Enable Firebase App Check (and/or Anonymous Auth) before production launch
+    // to rate-limit automated order spam on unauthenticated create.
+    match /restaurants/{restaurantId}/orders/{orderId} {
+      allow read: if isAdmin();
+      allow create: if isValidOrderCreate(request.resource.data);
+      allow update: if isAdmin() && isValidOrderUpdate(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

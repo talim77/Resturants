@@ -156,17 +156,32 @@ class AdminController {
 
   // --- AUTHENTICATION ---
   checkAuth() {
-    const isAuth = store.isAdminAuthenticated();
+    const hasCreds = store.hasAdminCredentials();
+    const isAuth = hasCreds && store.isAdminAuthenticated();
     const loginCard = document.getElementById('admin-login-card');
     const dashboardView = document.getElementById('admin-dashboard');
+    const loginTitle = document.getElementById('admin-login-title');
+    const loginSub = document.getElementById('admin-login-subtitle');
+    const loginBtn = document.getElementById('admin-login-submit');
 
     if (!isAuth) {
       if (loginCard) loginCard.classList.remove('hidden');
       if (dashboardView) dashboardView.classList.add('hidden');
+      if (loginTitle) {
+        loginTitle.textContent = hasCreds ? 'Restaurant Owner Login' : 'First-Time Owner Setup';
+      }
+      if (loginSub) {
+        loginSub.textContent = hasCreds
+          ? 'Orders manage karne aur Menu edit karne ke liye apna Admin ID aur PIN enter karein.'
+          : 'Koi admin credential set nahi hai. Apna naya private Admin User ID aur PIN (min 4 chars) banayein.';
+      }
+      if (loginBtn) {
+        loginBtn.textContent = hasCreds ? 'Login to Dashboard →' : 'Create Admin Account & Enter →';
+      }
     } else {
       if (loginCard) loginCard.classList.add('hidden');
       if (dashboardView) dashboardView.classList.remove('hidden');
-      this.getAudioContext(); // Unlock audio context
+      this.getAudioContext();
       this.renderHeader();
       this.updateStats();
       this.renderOrders();
@@ -174,7 +189,7 @@ class AdminController {
     }
   }
 
-  handleLogin(e) {
+  async handleLogin(e) {
     e.preventDefault();
     const idInput = document.getElementById('admin-login-id');
     const pinInput = document.getElementById('admin-login-pin');
@@ -191,19 +206,37 @@ class AdminController {
       return;
     }
 
-    const verified = store.verifyAdmin(adminId, pin);
-    if (verified) {
+    if (!store.hasAdminCredentials()) {
+      try {
+        await store.setupAdminCredentials(adminId, pin);
+        if (errorMsg) errorMsg.classList.add('hidden');
+        if (idInput) idInput.value = '';
+        if (pinInput) pinInput.value = '';
+        this.checkAuth();
+      } catch (err) {
+        if (errorMsg) {
+          errorMsg.textContent = err.message || 'Admin setup fail hua.';
+          errorMsg.classList.remove('hidden');
+        }
+      }
+      return;
+    }
+
+    const res = await store.verifyAdmin(adminId, pin);
+    if (res && res.ok) {
       if (errorMsg) errorMsg.classList.add('hidden');
       if (idInput) idInput.value = '';
       if (pinInput) pinInput.value = '';
       this.checkAuth();
     } else {
       if (errorMsg) {
-        errorMsg.textContent = 'Galat Admin ID ya PIN! Kripya sahi credentials dalein.';
+        errorMsg.textContent = (res && res.message) || 'Galat Admin ID ya PIN!';
         errorMsg.classList.remove('hidden');
       }
-      pinInput.value = '';
-      pinInput.focus();
+      if (pinInput) {
+        pinInput.value = '';
+        pinInput.focus();
+      }
     }
   }
 
@@ -338,7 +371,8 @@ class AdminController {
     const timeEl = document.getElementById('toast-time');
 
     if (titleEl) {
-      titleEl.innerHTML = `<span class="text-orange-400">TABLE ${order.tableNo}</span> &bull; ₹${order.totalAmount}`;
+      const esc = (v) => window.SecUtil.escapeHTML(v);
+      titleEl.innerHTML = `<span class="text-orange-400">TABLE ${esc(order.tableNo)}</span> &bull; ₹${esc(order.totalAmount)}`;
     }
     if (itemsEl) {
       const summary = (order.items || []).map(i => `${i.name} x${i.quantity}`).join(', ');
@@ -440,20 +474,24 @@ class AdminController {
       return;
     }
 
+    const esc = (v) => window.SecUtil.escapeHTML(v);
+    const safeTel = (p) => window.SecUtil.sanitizeTelHref(p);
+
     listContainer.innerHTML = orders.map(order => {
       const timeAgo = this.formatTimeAgo(order.placedAt);
       const statusBadge = this.getStatusBadge(order.status);
+      const orderIdAttr = esc(order.id);
 
       return `
         <div class="bg-white rounded-2xl border border-stone-200 p-3.5 sm:p-4 shadow-sm hover:shadow-md transition">
           <!-- Top Row: Order ID, Table, Time, Status -->
           <div class="flex flex-wrap items-center justify-between gap-1.5 border-b border-stone-100 pb-2.5 mb-2.5">
             <div class="flex items-center gap-1.5 sm:gap-2">
-              <span class="font-extrabold text-xs sm:text-sm text-stone-900">${order.id}</span>
+              <span class="font-extrabold text-xs sm:text-sm text-stone-900">${esc(order.id)}</span>
               <span class="px-2 py-0.5 bg-orange-100 text-orange-900 text-[11px] font-black rounded-lg border border-orange-200">
-                TABLE ${order.tableNo}
+                TABLE ${esc(order.tableNo)}
               </span>
-              <span class="text-[10px] text-stone-400 font-medium">${timeAgo}</span>
+              <span class="text-[10px] text-stone-400 font-medium">${esc(timeAgo)}</span>
             </div>
 
             <div>
@@ -464,8 +502,8 @@ class AdminController {
           <!-- Customer Info & Cash Badge -->
           <div class="flex flex-wrap items-center justify-between text-[11px] text-stone-600 gap-1.5 mb-2.5 bg-stone-50 px-2.5 py-1.5 rounded-xl">
             <div class="flex items-center gap-2">
-              <span>👤 <strong>${order.customerName || 'Walk-in'}</strong></span>
-              <span>📞 <a href="tel:${order.customerPhone}" class="text-orange-600 hover:underline font-mono font-bold">${order.customerPhone}</a></span>
+              <span>👤 <strong>${esc(order.customerName || 'Walk-in')}</strong></span>
+              <span>📞 <a href="${esc(safeTel(order.customerPhone))}" class="text-orange-600 hover:underline font-mono font-bold">${esc(order.customerPhone)}</a></span>
             </div>
             <div>
               <span class="inline-flex items-center gap-1 font-bold text-stone-800 bg-amber-100/70 border border-amber-200 text-[10px] px-1.5 py-0.5 rounded">
@@ -480,10 +518,10 @@ class AdminController {
               <div class="flex justify-between items-center text-xs text-stone-700 py-0.5 border-b border-stone-50 last:border-0">
                 <div class="flex items-center gap-1.5 truncate pr-2">
                   <span class="${item.isVeg ? 'veg-badge' : 'non-veg-badge'} flex-shrink-0"></span>
-                  <span class="font-medium text-stone-800 truncate">${item.name}</span>
-                  <span class="text-stone-400 font-bold flex-shrink-0">&times; ${item.quantity}</span>
+                  <span class="font-medium text-stone-800 truncate">${esc(item.name)}</span>
+                  <span class="text-stone-400 font-bold flex-shrink-0">&times; ${esc(item.quantity)}</span>
                 </div>
-                <span class="font-mono font-bold text-stone-900 flex-shrink-0">₹${item.price * item.quantity}</span>
+                <span class="font-mono font-bold text-stone-900 flex-shrink-0">₹${esc(item.price * item.quantity)}</span>
               </div>
             `).join('')}
           </div>
@@ -492,14 +530,17 @@ class AdminController {
           <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-stone-100">
             <div>
               <span class="text-[9px] text-stone-400 uppercase tracking-wider font-semibold">Total Bill</span>
-              <p class="text-base font-black text-stone-900 leading-none">₹${order.totalAmount}</p>
+              <p class="text-base font-black text-stone-900 leading-none">₹${esc(order.totalAmount)}</p>
             </div>
 
             <!-- Workflow Status Action Buttons -->
             <div class="flex items-center gap-1.5 flex-wrap">
               ${order.status === 'pending' ? `
                 <button 
-                  onclick="admin.updateStatus('${order.id}', 'preparing')"
+                  type="button"
+                  data-action="status"
+                  data-order-id="${orderIdAttr}"
+                  data-status="preparing"
                   class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold rounded-xl shadow-xs transition active:scale-95 flex items-center gap-1"
                 >
                   <span>🍳 Cook (In Kitchen)</span>
@@ -508,7 +549,10 @@ class AdminController {
 
               ${order.status === 'preparing' ? `
                 <button 
-                  onclick="admin.updateStatus('${order.id}', 'ready')"
+                  type="button"
+                  data-action="status"
+                  data-order-id="${orderIdAttr}"
+                  data-status="ready"
                   class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-xl shadow-xs transition active:scale-95 flex items-center gap-1"
                 >
                   <span>🍽️ Serve to Table</span>
@@ -517,7 +561,10 @@ class AdminController {
 
               ${order.status === 'ready' ? `
                 <button 
-                  onclick="admin.updateStatus('${order.id}', 'completed')"
+                  type="button"
+                  data-action="status"
+                  data-order-id="${orderIdAttr}"
+                  data-status="completed"
                   class="px-3 py-1.5 bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold rounded-xl shadow-xs transition active:scale-95 flex items-center gap-1"
                 >
                   <span>✅ Cash Collected</span>
@@ -526,7 +573,9 @@ class AdminController {
 
               ${order.status !== 'completed' && order.status !== 'cancelled' ? `
                 <button 
-                  onclick="admin.cancelOrderPrompt('${order.id}')"
+                  type="button"
+                  data-action="cancel"
+                  data-order-id="${orderIdAttr}"
                   class="px-2 py-1.5 text-stone-400 hover:text-red-600 text-[11px] font-medium rounded-lg hover:bg-red-50 transition"
                   title="Cancel Order"
                 >
@@ -535,7 +584,9 @@ class AdminController {
               ` : ''}
 
               <button 
-                onclick="admin.printReceipt('${order.id}')"
+                type="button"
+                data-action="print"
+                data-order-id="${orderIdAttr}"
                 class="px-2 py-1.5 text-stone-600 hover:text-stone-900 text-[11px] font-medium rounded-lg bg-stone-100 hover:bg-stone-200 transition"
                 title="Print Receipt"
               >
@@ -571,7 +622,7 @@ class AdminController {
           ✕ Cancelled
         </span>`;
       default:
-        return `<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-stone-100 text-stone-700">${status}</span>`;
+        return `<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-stone-100 text-stone-700">${window.SecUtil.escapeHTML(status)}</span>`;
     }
   }
 
@@ -605,52 +656,62 @@ class AdminController {
       alert('Pop-up blocker disable karein receipt print karne ke liye.');
       return;
     }
+    printWin.opener = null;
 
-    printWin.document.write(`
-      <html>
-        <head>
-          <title>Receipt - ${order.id}</title>
-          <style>
-            body { font-family: monospace; padding: 15px; font-size: 13px; color: #000; }
-            .center { text-align: center; }
-            .dashed { border-top: 1px dashed #000; margin: 8px 0; }
-            .flex { display: flex; justify-content: space-between; }
-            .bold { font-weight: bold; }
-            .title { font-size: 16px; margin-bottom: 2px; }
-          </style>
-        </head>
-        <body>
-          <div class="center">
-            <div class="title bold">${res.name}</div>
-            <div>${res.tagline || ''}</div>
-            <div class="dashed"></div>
-            <div class="bold" style="font-size: 15px;">TABLE ${order.tableNo}</div>
-            <div>Order: ${order.id} | ${order.placedAtTime || ''}</div>
-            <div>Cust: ${order.customerName || 'Walk-in'} (${order.customerPhone})</div>
-          </div>
-          <div class="dashed"></div>
-          <div>
-            ${order.items.map(i => `
-              <div class="flex" style="margin: 3px 0;">
-                <span>${i.name} x ${i.quantity}</span>
-                <span>₹${i.price * i.quantity}</span>
-              </div>
-            `).join('')}
-          </div>
-          <div class="dashed"></div>
-          <div class="flex bold" style="font-size: 14px;">
-            <span>TOTAL (CASH):</span>
-            <span>₹${order.totalAmount}</span>
-          </div>
-          <div class="dashed"></div>
-          <div class="center" style="font-size: 10px;">
-            Payment: CASH ON TABLE<br>
-            Dhanyawad! Please Visit Again!
-          </div>
-        </body>
-      </html>
-    `);
-    printWin.document.close();
+    const doc = printWin.document;
+    doc.open();
+    doc.write('<!DOCTYPE html><html><head><title>Receipt</title><style>body{font-family:monospace;padding:15px;font-size:13px;color:#000}.center{text-align:center}.dashed{border-top:1px dashed #000;margin:8px 0}.flex{display:flex;justify-content:space-between}.bold{font-weight:bold}.title{font-size:16px;margin-bottom:2px}</style></head><body></body></html>');
+    doc.close();
+    doc.title = `Receipt - ${String(order.id || '')}`;
+
+    const mkDiv = (cls, text, styleText = '') => {
+      const el = doc.createElement('div');
+      if (cls) el.className = cls;
+      if (styleText) el.style.cssText = styleText;
+      if (text !== undefined) el.textContent = text;
+      return el;
+    };
+
+    const header = mkDiv('center');
+    header.appendChild(mkDiv('title bold', res.name || 'Restaurant'));
+    header.appendChild(mkDiv('', res.tagline || ''));
+    header.appendChild(mkDiv('dashed'));
+    header.appendChild(mkDiv('bold', `TABLE ${order.tableNo || ''}`, 'font-size:15px;'));
+    header.appendChild(mkDiv('', `Order: ${order.id || ''} | ${order.placedAtTime || ''}`));
+    header.appendChild(mkDiv('', `Cust: ${order.customerName || 'Walk-in'} (${order.customerPhone || ''})`));
+    doc.body.appendChild(header);
+    doc.body.appendChild(mkDiv('dashed'));
+
+    const itemsWrap = doc.createElement('div');
+    (order.items || []).forEach(i => {
+      const row = mkDiv('flex', undefined, 'margin:3px 0;');
+      const left = doc.createElement('span');
+      left.textContent = `${i.name || ''} x ${i.quantity || 1}`;
+      const right = doc.createElement('span');
+      right.textContent = `₹${(Number(i.price) || 0) * (Number(i.quantity) || 1)}`;
+      row.appendChild(left);
+      row.appendChild(right);
+      itemsWrap.appendChild(row);
+    });
+    doc.body.appendChild(itemsWrap);
+    doc.body.appendChild(mkDiv('dashed'));
+
+    const totalRow = mkDiv('flex bold', undefined, 'font-size:14px;');
+    const tLabel = doc.createElement('span');
+    tLabel.textContent = 'TOTAL (CASH):';
+    const tVal = doc.createElement('span');
+    tVal.textContent = `₹${order.totalAmount || 0}`;
+    totalRow.appendChild(tLabel);
+    totalRow.appendChild(tVal);
+    doc.body.appendChild(totalRow);
+    doc.body.appendChild(mkDiv('dashed'));
+
+    const footer = mkDiv('center', undefined, 'font-size:10px;');
+    footer.appendChild(doc.createTextNode('Payment: CASH ON TABLE'));
+    footer.appendChild(doc.createElement('br'));
+    footer.appendChild(doc.createTextNode('Dhanyawad! Please Visit Again!'));
+    doc.body.appendChild(footer);
+
     printWin.focus();
     setTimeout(() => {
       printWin.print();
@@ -679,6 +740,10 @@ class AdminController {
       return;
     }
 
+    const esc = (v) => window.SecUtil.escapeHTML(v);
+    const safeImg = (u) => window.SecUtil.sanitizeImageUrl(u);
+    const fallbackThumb = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=150&q=80';
+
     container.innerHTML = `
       <div class="overflow-x-auto">
         <table class="w-full text-left text-xs text-stone-700">
@@ -697,31 +762,32 @@ class AdminController {
                 <td class="px-3.5 py-2.5">
                   <div class="flex items-center gap-2.5">
                     <img 
-                      src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=150&q=80'}" 
-                      alt="${item.name}" 
-                      class="w-9 h-9 rounded-lg object-cover bg-stone-100 border border-stone-200 flex-shrink-0"
-                      onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=150&q=80'"
+                      src="${esc(safeImg(item.image, fallbackThumb))}" 
+                      alt="${esc(item.name)}" 
+                      class="admin-menu-thumb w-9 h-9 rounded-lg object-cover bg-stone-100 border border-stone-200 flex-shrink-0"
                     />
                     <div class="min-w-0">
                       <div class="flex items-center gap-1">
                         <span class="${item.isVeg ? 'veg-badge' : 'non-veg-badge'} flex-shrink-0"></span>
-                        <span class="font-bold text-stone-900 text-xs truncate">${item.name}</span>
+                        <span class="font-bold text-stone-900 text-xs truncate">${esc(item.name)}</span>
                       </div>
-                      <p class="text-[10px] text-stone-400 line-clamp-1 max-w-[140px] sm:max-w-xs">${item.description || ''}</p>
+                      <p class="text-[10px] text-stone-400 line-clamp-1 max-w-[140px] sm:max-w-xs">${esc(item.description || '')}</p>
                     </div>
                   </div>
                 </td>
                 <td class="px-2.5 py-2.5 font-medium">
                   <span class="bg-stone-100 text-stone-700 px-2 py-0.5 rounded-full text-[10px]">
-                    ${item.category}
+                    ${esc(item.category)}
                   </span>
                 </td>
                 <td class="px-2.5 py-2.5 font-extrabold text-stone-900 text-xs">
-                  ₹${item.price}
+                  ₹${esc(item.price)}
                 </td>
                 <td class="px-2.5 py-2.5">
                   <button 
-                    onclick="admin.toggleAvailability('${item.id}')"
+                    type="button"
+                    data-action="toggle-stock"
+                    data-item-id="${esc(item.id)}"
                     class="px-2 py-0.5 rounded text-[10px] font-bold transition flex items-center gap-1 ${
                       item.isAvailable !== false 
                         ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' 
@@ -734,13 +800,18 @@ class AdminController {
                 </td>
                 <td class="px-3.5 py-2.5 text-right space-x-1.5">
                   <button 
-                    onclick="admin.editItem('${item.id}')"
+                    type="button"
+                    data-action="edit"
+                    data-item-id="${esc(item.id)}"
                     class="px-2 py-1 text-stone-600 hover:text-stone-900 bg-stone-100 hover:bg-stone-200 rounded font-semibold text-[11px]"
                   >
                     Edit
                   </button>
                   <button 
-                    onclick="admin.deleteItemPrompt('${item.id}', '${item.name.replace(/'/g, "\\'")}')"
+                    type="button"
+                    data-action="delete"
+                    data-item-id="${esc(item.id)}"
+                    data-item-name="${esc(item.name)}"
                     class="px-2 py-1 text-red-500 hover:text-red-700 hover:bg-red-50 rounded font-semibold text-[11px]"
                   >
                     Delete
@@ -752,6 +823,11 @@ class AdminController {
         </table>
       </div>
     `;
+    container.querySelectorAll('.admin-menu-thumb').forEach(img => {
+      img.addEventListener('error', () => {
+        if (img.src !== fallbackThumb) img.src = fallbackThumb;
+      }, { once: true });
+    });
   }
 
   toggleAvailability(id) {
@@ -812,6 +888,13 @@ class AdminController {
       image = isVeg 
         ? 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=600&q=80'
         : 'https://images.unsplash.com/photo-1567620832903-9fc6debc209f?auto=format&fit=crop&w=600&q=80';
+    } else {
+      const sanitized = window.SecUtil.sanitizeImageUrl(image, '');
+      if (!sanitized) {
+        alert('Invalid Image URL! Kripya sirf https:// ya http:// image URL dalein.');
+        return;
+      }
+      image = sanitized;
     }
 
     if (this.editingItemId) {
@@ -864,32 +947,33 @@ class AdminController {
 
     if (nameInput) nameInput.value = res.name || '';
     if (taglineInput) taglineInput.value = res.tagline || '';
-    if (adminIdInput) adminIdInput.value = res.adminId || '';
-    if (adminPinInput) adminPinInput.value = res.adminPin || '';
+    if (adminIdInput) adminIdInput.value = store.getAdminId() || '';
+    // Never prefill hashed/stored Admin PIN in DOM
+    if (adminPinInput) adminPinInput.value = '';
   }
 
-  saveSettingsForm(e) {
+  async saveSettingsForm(e) {
     e.preventDefault();
     const name = document.getElementById('settings-res-name').value.trim();
     const tagline = document.getElementById('settings-res-tagline').value.trim();
     const adminId = document.getElementById('settings-admin-id').value.trim();
     const adminPin = document.getElementById('settings-admin-pin').value.trim();
 
-    if (!name || !adminId || !adminPin) {
-      alert('Restaurant Name, Admin ID aur PIN zaroori hain!');
+    if (!name || !adminId) {
+      alert('Restaurant Name aur Admin ID zaroori hain!');
       return;
     }
 
-    // Saves locally and syncs directly to Cloud Firestore (stockora-77)
-    store.saveRestaurant({
-      name,
-      tagline,
-      adminId,
-      adminPin
-    });
-
-    alert('Admin User ID & PIN successfully updated to Cloud! Ab aap kisi bhi device se in credentials se login kar sakte hain.');
-    this.renderHeader();
+    try {
+      store.saveRestaurant({ name, tagline });
+      await store.updateAdminCredentials(adminId, adminPin);
+      const pinEl = document.getElementById('settings-admin-pin');
+      if (pinEl) pinEl.value = '';
+      alert('Restaurant details aur credentials securely update ho gaye!');
+      this.renderHeader();
+    } catch (err) {
+      alert(err.message || 'Settings update karne me error aayi.');
+    }
   }
 
   exportDataBackup() {
@@ -956,6 +1040,40 @@ class AdminController {
       searchOrderInput.addEventListener('input', (e) => {
         this.searchOrderQuery = e.target.value;
         this.renderOrders();
+      });
+    }
+
+    const ordersContainer = document.getElementById('orders-feed-container');
+    if (ordersContainer) {
+      ordersContainer.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action][data-order-id]');
+        if (!btn) return;
+        const action = btn.getAttribute('data-action');
+        const orderId = btn.getAttribute('data-order-id');
+        if (action === 'status') {
+          this.updateStatus(orderId, btn.getAttribute('data-status'));
+        } else if (action === 'cancel') {
+          this.cancelOrderPrompt(orderId);
+        } else if (action === 'print') {
+          this.printReceipt(orderId);
+        }
+      });
+    }
+
+    const menuList = document.getElementById('admin-menu-list');
+    if (menuList) {
+      menuList.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action][data-item-id]');
+        if (!btn) return;
+        const action = btn.getAttribute('data-action');
+        const itemId = btn.getAttribute('data-item-id');
+        if (action === 'toggle-stock') {
+          this.toggleAvailability(itemId);
+        } else if (action === 'edit') {
+          this.editItem(itemId);
+        } else if (action === 'delete') {
+          this.deleteItemPrompt(itemId, btn.getAttribute('data-item-name') || 'this item');
+        }
       });
     }
   }

@@ -1,3 +1,8 @@
+# Firebase credentials (keep local config private)
+firebase-config.js
+.env
+.env.*
+
 # OS & IDE files
 .DS_Store
 Thumbs.db

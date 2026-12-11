@@ -101,23 +101,27 @@ class RestaurantApp {
       return;
     }
 
+    const esc = (v) => window.SecUtil.escapeHTML(v);
+    const safeImg = (u) => window.SecUtil.sanitizeImageUrl(u);
+
     // Extract dynamic categories
     const categories = ['ALL', ...new Set(allItems.map(i => i.category || 'General'))];
 
-    // Render Category Filter Pills
+    // Render Category Filter Pills (using data-category instead of inline onclick string interpolation)
     if (categoryTabsContainer) {
       categoryTabsContainer.innerHTML = categories.map(cat => {
         const isActive = this.activeCategory === cat;
         return `
           <button 
-            onclick="app.setCategory('${cat}')"
-            class="whitespace-nowrap px-3 py-1 rounded-full text-xs font-bold transition ${
+            type="button"
+            data-category="${esc(cat)}"
+            class="cat-pill-btn whitespace-nowrap px-3 py-1 rounded-full text-xs font-bold transition ${
               isActive 
                 ? 'bg-orange-600 text-white shadow-xs' 
                 : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
             }"
           >
-            ${cat === 'ALL' ? 'All' : cat}
+            ${cat === 'ALL' ? 'All' : esc(cat)}
           </button>
         `;
       }).join('');
@@ -149,11 +153,13 @@ class RestaurantApp {
       return;
     }
 
-    // Swiggy-Style Horizontal Card Layout
+    // Swiggy-Style Horizontal Card Layout (HTML escaped + data-* event delegation)
+    const fallbackImg = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=300&q=80';
     menuContainer.innerHTML = filteredItems.map(item => {
       const cartItem = this.cart.find(c => c.id === item.id);
       const qtyInCart = cartItem ? cartItem.quantity : 0;
       const isAvailable = item.isAvailable !== false;
+      const itemIdAttr = esc(item.id);
 
       return `
         <div class="bg-white rounded-2xl border border-stone-200/80 p-3.5 shadow-2xs flex items-center justify-between gap-3 ${!isAvailable ? 'opacity-50 grayscale-[40%]' : ''}">
@@ -161,30 +167,29 @@ class RestaurantApp {
           <div class="flex-1 min-w-0 pr-1">
             <div class="flex items-center gap-1.5 mb-1">
               <span class="${item.isVeg ? 'veg-badge' : 'non-veg-badge'} flex-shrink-0"></span>
-              <span class="text-[10px] text-stone-400 font-semibold uppercase tracking-wider">${item.category}</span>
+              <span class="text-[10px] text-stone-400 font-semibold uppercase tracking-wider">${esc(item.category)}</span>
             </div>
 
             <h4 class="text-sm font-bold text-stone-900 leading-snug truncate mb-0.5">
-              ${item.name}
+              ${esc(item.name)}
             </h4>
 
             <p class="text-sm font-black text-stone-900 mb-1">
-              ₹${item.price}
+              ₹${esc(item.price)}
             </p>
 
             <p class="text-[11px] text-stone-400 line-clamp-2 leading-relaxed">
-              ${item.description || 'Delicious freshly prepared dish.'}
+              ${esc(item.description || 'Delicious freshly prepared dish.')}
             </p>
           </div>
 
           <!-- Right Content: Food Image + Floating ADD Button -->
           <div class="relative w-24 h-24 flex-shrink-0 flex flex-col items-center">
             <img 
-              src="${item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=300&q=80'}" 
-              alt="${item.name}" 
+              src="${esc(safeImg(item.image, fallbackImg))}" 
+              alt="${esc(item.name)}" 
               loading="lazy"
-              class="w-24 h-24 rounded-2xl object-cover bg-stone-100 border border-stone-200/90 shadow-2xs"
-              onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=300&q=80'"
+              class="menu-item-img w-24 h-24 rounded-2xl object-cover bg-stone-100 border border-stone-200/90 shadow-2xs"
             />
 
             <!-- Overlapping ADD / Stepper Button -->
@@ -196,14 +201,18 @@ class RestaurantApp {
               ` : qtyInCart > 0 ? `
                 <div class="flex items-center justify-between bg-white border border-orange-500 rounded-xl shadow-md overflow-hidden text-orange-600 font-extrabold text-xs">
                   <button 
-                    onclick="app.updateCartQty('${item.id}', -1)"
+                    type="button"
+                    data-action="qty-dec"
+                    data-item-id="${itemIdAttr}"
                     class="w-6 h-6 flex items-center justify-center hover:bg-orange-50 active:scale-90 transition font-bold"
                   >
                     &minus;
                   </button>
-                  <span class="w-6 text-center text-xs font-black text-stone-900">${qtyInCart}</span>
+                  <span class="w-6 text-center text-xs font-black text-stone-900">${esc(qtyInCart)}</span>
                   <button 
-                    onclick="app.updateCartQty('${item.id}', 1)"
+                    type="button"
+                    data-action="qty-inc"
+                    data-item-id="${itemIdAttr}"
                     class="w-6 h-6 flex items-center justify-center hover:bg-orange-50 active:scale-90 transition font-bold"
                   >
                     +
@@ -211,7 +220,9 @@ class RestaurantApp {
                 </div>
               ` : `
                 <button 
-                  onclick="app.addToCart('${item.id}')"
+                  type="button"
+                  data-action="add"
+                  data-item-id="${itemIdAttr}"
                   class="w-full py-1 bg-white hover:bg-orange-50 border border-orange-500 text-orange-600 font-black text-[11px] rounded-xl shadow-md transition active:scale-95 text-center flex items-center justify-center gap-1"
                 >
                   <span>ADD</span>
@@ -223,6 +234,11 @@ class RestaurantApp {
         </div>
       `;
     }).join('');
+    menuContainer.querySelectorAll('.menu-item-img').forEach(img => {
+      img.addEventListener('error', () => {
+        if (img.src !== fallbackImg) img.src = fallbackImg;
+      }, { once: true });
+    });
   }
 
   // --- FILTERS & SEARCH ---
@@ -355,13 +371,14 @@ class RestaurantApp {
         emptyCartState.classList.add('hidden');
         cartCheckoutSection.classList.remove('hidden');
 
+        const esc = (v) => window.SecUtil.escapeHTML(v);
         cartItemsList.innerHTML = this.cart.map(item => `
           <div class="flex items-center justify-between p-2.5 bg-stone-50 rounded-xl border border-stone-200/70 text-xs">
             <div class="flex items-center gap-2 min-w-0 pr-2">
               <span class="${item.isVeg ? 'veg-badge' : 'non-veg-badge'} flex-shrink-0"></span>
               <div class="truncate">
-                <h5 class="font-bold text-stone-900 truncate">${item.name}</h5>
-                <p class="text-[10px] text-stone-500">₹${item.price} each</p>
+                <h5 class="font-bold text-stone-900 truncate">${esc(item.name)}</h5>
+                <p class="text-[10px] text-stone-500">₹${esc(item.price)} each</p>
               </div>
             </div>
 
@@ -369,14 +386,18 @@ class RestaurantApp {
               <!-- Qty Stepper -->
               <div class="inline-flex items-center bg-white border border-stone-200 rounded-lg shadow-2xs">
                 <button 
-                  onclick="app.updateCartQty('${item.id}', -1)"
+                  type="button"
+                  data-action="qty-dec"
+                  data-item-id="${esc(item.id)}"
                   class="w-6 h-6 flex items-center justify-center text-stone-600 hover:text-orange-600 font-bold"
                 >
                   &minus;
                 </button>
-                <span class="w-5 text-center font-bold text-[11px] text-stone-800">${item.quantity}</span>
+                <span class="w-5 text-center font-bold text-[11px] text-stone-800">${esc(item.quantity)}</span>
                 <button 
-                  onclick="app.updateCartQty('${item.id}', 1)"
+                  type="button"
+                  data-action="qty-inc"
+                  data-item-id="${esc(item.id)}"
                   class="w-6 h-6 flex items-center justify-center text-stone-600 hover:text-orange-600 font-bold"
                 >
                   +
@@ -384,11 +405,13 @@ class RestaurantApp {
               </div>
 
               <!-- Line item total -->
-              <span class="font-extrabold text-stone-900 w-12 text-right">₹${item.price * item.quantity}</span>
+              <span class="font-extrabold text-stone-900 w-12 text-right">₹${esc(item.price * item.quantity)}</span>
 
               <!-- Delete -->
               <button 
-                onclick="app.removeFromCart('${item.id}')" 
+                type="button"
+                data-action="remove"
+                data-item-id="${esc(item.id)}"
                 class="text-stone-400 hover:text-red-500 p-1"
               >
                 ✕
@@ -457,16 +480,18 @@ class RestaurantApp {
       return;
     }
 
-    const totalAmount = this.getCartTotal();
-
-    // Create Order in Store (syncs to Cloud Firestore stockora-77)
-    const newOrder = store.createOrder({
-      tableNo: tableNo,
-      customerPhone: phone,
-      customerName: name,
-      items: [...this.cart],
-      totalAmount: totalAmount
-    });
+    let newOrder;
+    try {
+      newOrder = store.createOrder({
+        tableNo: tableNo,
+        customerPhone: phone,
+        customerName: name,
+        items: [...this.cart]
+      });
+    } catch (err) {
+      alert(err && err.message ? err.message : 'Order place karne me samasya aayi.');
+      return;
+    }
 
     // Save Active Order locally with timestamp for 5-min timer
     const activeOrderData = {
@@ -529,10 +554,11 @@ class RestaurantApp {
     if (orderAmountDisplay) orderAmountDisplay.textContent = `₹${activeOrder.totalAmount}`;
 
     if (orderItemsList) {
+      const esc = (v) => window.SecUtil.escapeHTML(v);
       orderItemsList.innerHTML = activeOrder.items.map(i => `
         <li class="flex justify-between text-[11px] py-0.5 text-stone-600 border-b border-stone-100 last:border-0">
-          <span>${i.name} &times; ${i.quantity}</span>
-          <span class="font-bold text-stone-900">₹${i.price * i.quantity}</span>
+          <span>${esc(i.name)} &times; ${esc(i.quantity)}</span>
+          <span class="font-bold text-stone-900">₹${esc(i.price * i.quantity)}</span>
         </li>
       `).join('');
     }
@@ -574,11 +600,12 @@ class RestaurantApp {
 
     if (timerDisplay) timerDisplay.textContent = '00:00';
     if (timerMessage) {
+      const esc = (v) => window.SecUtil.escapeHTML(v);
       timerMessage.innerHTML = `
         <span class="text-emerald-700 font-bold">
-          🎉 5 Minute Pura Hua! Aapka khana Table ${activeOrder.tableNo} par serve ho raha hai.
+          🎉 5 Minute Pura Hua! Aapka khana Table ${esc(activeOrder.tableNo)} par serve ho raha hai.
         </span>
-        <br><span class="text-[10px] text-stone-500">Kripya Table / Counter par ₹${activeOrder.totalAmount} Cash tayar rakhein.</span>
+        <br><span class="text-[10px] text-stone-500">Kripya Table / Counter par ₹${esc(activeOrder.totalAmount)} Cash tayar rakhein.</span>
       `;
     }
     if (timerBox) {
@@ -597,6 +624,40 @@ class RestaurantApp {
     const checkoutForm = document.getElementById('order-checkout-form');
     if (checkoutForm) {
       checkoutForm.addEventListener('submit', (e) => this.placeOrder(e));
+    }
+
+    const categoryTabs = document.getElementById('category-tabs');
+    if (categoryTabs) {
+      categoryTabs.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-category]');
+        if (btn) this.setCategory(btn.getAttribute('data-category'));
+      });
+    }
+
+    const menuContainer = document.getElementById('menu-items-grid');
+    if (menuContainer) {
+      menuContainer.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action][data-item-id]');
+        if (!btn) return;
+        const action = btn.getAttribute('data-action');
+        const id = btn.getAttribute('data-item-id');
+        if (action === 'add') this.addToCart(id);
+        else if (action === 'qty-inc') this.updateCartQty(id, 1);
+        else if (action === 'qty-dec') this.updateCartQty(id, -1);
+      });
+    }
+
+    const cartList = document.getElementById('cart-drawer-items');
+    if (cartList) {
+      cartList.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action][data-item-id]');
+        if (!btn) return;
+        const action = btn.getAttribute('data-action');
+        const id = btn.getAttribute('data-item-id');
+        if (action === 'qty-inc') this.updateCartQty(id, 1);
+        else if (action === 'qty-dec') this.updateCartQty(id, -1);
+        else if (action === 'remove') this.removeFromCart(id);
+      });
     }
   }
 }

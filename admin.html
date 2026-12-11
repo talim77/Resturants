@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://www.gstatic.com; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com wss://*.firebaseio.com; object-src 'none'; base-uri 'self'; form-action 'self';" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <title>Admin Dashboard - Restaurant Management</title>
 
   <!-- PWA Meta & Manifest -->
@@ -99,10 +101,10 @@
         🔒
       </div>
 
-      <h2 class="text-xl font-black text-stone-900 mb-1">
+      <h2 id="admin-login-title" class="text-xl font-black text-stone-900 mb-1">
         Restaurant Owner Login
       </h2>
-      <p class="text-xs text-stone-500 mb-6">
+      <p id="admin-login-subtitle" class="text-xs text-stone-500 mb-6">
         Orders manage karne aur Menu edit karne ke liye apna Admin ID aur PIN enter karein.
       </p>
 
@@ -137,6 +139,7 @@
         </div>
 
         <button 
+          id="admin-login-submit"
           type="submit" 
           class="w-full py-3.5 bg-orange-600 hover:bg-orange-700 text-white font-extrabold text-sm rounded-xl shadow-lg shadow-orange-600/30 transition active:scale-95"
         >
@@ -207,6 +210,7 @@
           <a 
             href="index.html#menu" 
             target="_blank" 
+            rel="noopener noreferrer"
             class="px-2.5 py-1.5 text-[11px] font-bold text-stone-700 bg-stone-100 hover:bg-stone-200 rounded-lg transition flex items-center gap-1"
             title="Open Customer Menu"
           >
@@ -426,11 +430,12 @@
               </div>
 
               <div>
-                <label class="block text-xs font-bold text-stone-700 mb-1">Admin PIN (Password) *</label>
+                <label class="block text-xs font-bold text-stone-700 mb-1">New Admin PIN (Optional)</label>
                 <input 
                   type="password" 
                   id="settings-admin-pin" 
-                  required 
+                  minlength="4"
+                  placeholder="Leave blank to keep current PIN"
                   class="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl text-xs font-mono text-stone-900 focus:outline-none focus:border-orange-500"
                 />
               </div>
@@ -649,6 +654,7 @@
   </div>
 
   <!-- SCRIPT FILES & PWA REGISTRATION -->
+  <script src="firebase-config.js"></script>
   <script src="js/store.js"></script>
   <script src="js/admin.js"></script>
   <script>
