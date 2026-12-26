@@ -1,0 +1,9 @@
+{
+  "install": "node --check js/store.js && node --check js/app.js && node --check js/admin.js && node --check sw.js && node --check firebase-config.example.js && python3 -c \"import json; json.load(open('manifest.json'))\"",
+  "terminals": [
+    {
+      "name": "Static Preview Server",
+      "command": "python3 -m http.server 8080 --bind 127.0.0.1"
+    }
+  ]
+}
